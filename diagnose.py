@@ -78,6 +78,56 @@ def compiler_diagnostics(log_path):
     return found[:24] or ["Compiler failure marker found; inspect pytest.log for details."]
 
 
+def compiler_commands(log_path):
+    """Extract backend compiler invocations printed by Triton's debug logger."""
+    if not log_path.is_file():
+        return []
+    pattern = re.compile(r"^\s*\[DEBUG\]\s*cmd(?:_list|\s+list)?\s*:\s*(.+)$", re.IGNORECASE)
+    commands = []
+    seen = set()
+    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        match = pattern.search(line)
+        if not match:
+            continue
+        command = match.group(1).strip()
+        if not command or command in seen:
+            continue
+        seen.add(command)
+        executable = command.split(maxsplit=1)[0].strip("'\"")
+        commands.append({"tool": Path(executable).name, "command": command})
+    return commands
+
+
+def compiler_analysis(log_path):
+    """Summarize known compiler failure fingerprints without over-attributing cause."""
+    if not log_path.is_file():
+        return None
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    if not re.search(r"read before first write", text, re.IGNORECASE):
+        return None
+
+    pass_name = None
+    match = re.search(r"IR Dump After PlanMemory Failed \(([^)]+)\)", text, re.IGNORECASE)
+    if match:
+        pass_name = match.group(1)
+    diagnostic = next(
+        (line.strip()[-1200:] for line in text.splitlines()
+         if "memref.alloc" in line and "read before first write" in line),
+        "memref.alloc read before first write",
+    )
+    return {
+        "category": "read_before_first_write",
+        "failing_pass": pass_name,
+        "diagnostic": diagnostic,
+        "interpretation": (
+            "The reported pass found an allocation consumed before a visible write. "
+            "This identifies the failure point; inspect the saved MLIR for the alloc, "
+            "its writers, and first consumer before attributing the defect to this pass "
+            "or an earlier lowering pass."
+        ),
+    }
+
+
 def verify_replay(capture, replay, status):
     recorded = read_json(capture / "observation.json")
     exact = Check("captured_output", equal_nan=True)
@@ -139,10 +189,17 @@ def diagnose(args, repo, nodeid, out, report):
         report["status"] = "pass" if status == "passed" else "skipped"
         return 0
     if status != "precision_failure" or exit_code != 1:
-        diagnostics = compiler_diagnostics(out / "pytest.log")
+        log_path = out / "pytest.log"
+        diagnostics = compiler_diagnostics(log_path)
         if diagnostics:
             report["status"] = "compile_failure"
             report["compiler_diagnostics"] = diagnostics
+            commands = compiler_commands(log_path)
+            if commands:
+                report["compiler_commands"] = commands
+            analysis = compiler_analysis(log_path)
+            if analysis:
+                report["compiler_analysis"] = analysis
         else:
             report["status"] = "pytest_failure"
         return 2

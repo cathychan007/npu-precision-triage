@@ -91,6 +91,13 @@ For deterministic replay, also opt in to the `precision_capture` fixture and cal
 copied into `result.json`. `--dump-ir` applies to the initial pytest compilation
 and adapter replays, each with an isolated Triton cache.
 
+When the backend prints `[DEBUG] cmd list` or `[DEBUG] cmd_list` lines, the
+driver also copies those invocations into `compiler_commands` in `result.json`.
+For a PlanMemory `memref.alloc` read-before-write failure, `compiler_analysis`
+records the reported pass and diagnostic. That pass is the observed failure
+point; inspect the saved MLIR to trace the allocation's writers and first
+consumer before deciding which lowering pass introduced the invalid dataflow.
+
 A shared helper in the test checkout can call these methods for a family of
 cases.
 
