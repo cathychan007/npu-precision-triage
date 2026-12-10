@@ -5,13 +5,25 @@ failure, and report the first divergent **observable checkpoint**. The CLI uses
 Python 3.9+ and the standard library. The included device adapter uses
 Triton-Ascend, PyTorch, and torch-npu in an initialized Ascend runtime.
 
+## Project layout
+
+The source package separates the replay core, compiler IR capture, and pytest
+integration. Root-level triage.py, diagnose.py, compiler_ir.py, and
+pytest_capture.py remain compatibility entry points for existing workflows.
+New compiler analyses can be added under
+src/npu_precision_triage/compiler/analysis/ without coupling their rules to
+pytest execution.
+
+Install the package with python -m pip install -e . to expose the npu-precision-triage
+and npu-precision-diagnose command-line entry points.
+
 ## Run the cast example
 
 From the repository root, with the NPU runtime initialized:
 
 ```bash
 python triage.py \
-  --case cast_case.json \
+  --case examples/cast/case.json \
   --adapter cast_adapter.py \
   --device npu:0 --repeat 3 --dump-ir --output /tmp/precision-cast-raw
 ```
@@ -63,7 +75,7 @@ toolchain and device details under `metadata`; they are saved in its raw result.
 ## Host-only tests
 
 ```bash
-python -m unittest discover -s . -p 'test_*.py'
+python -m unittest discover -s tests -t . -p 'test_*.py'
 ```
 
 The pytest integration tests run when pytest is installed.

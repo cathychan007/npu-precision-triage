@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "npu-precision-triage"
+version = "0.2.0"
+description = "Replay and localize NPU precision failures"
+readme = "README.md"
+requires-python = ">=3.9"
+
+[project.scripts]
+npu-precision-triage = "npu_precision_triage.core.cli:main"
+npu-precision-diagnose = "npu_precision_triage.pytest_integration.diagnose:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
