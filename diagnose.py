@@ -11,6 +11,8 @@ import sys
 
 from triage import Check, Tensor, TriageError, compare, load_checks, read_json, write_json
 
+from compiler_ir import capture_bishengir_pass_ir
+
 TOOL_ROOT = Path(__file__).resolve().parent
 
 
@@ -179,6 +181,13 @@ def diagnose(args, repo, nodeid, out, report):
     report["pytest_exit_code"] = exit_code
     if args.dump_ir:
         report["pytest_ir_artifacts"] = collect_ir_artifacts(out)
+    log_path = out / "pytest.log"
+    commands = compiler_commands(log_path)
+    if commands:
+        report["compiler_commands"] = commands
+    if args.dump_ir:
+        report["bishengir_pass_ir"] = capture_bishengir_pass_ir(
+            commands, out, repo, args.timeout)
     path = capture / "pytest.json"
     if not path.is_file():
         raise TriageError("pytest produced no test report; see pytest.log")
@@ -194,9 +203,6 @@ def diagnose(args, repo, nodeid, out, report):
         if diagnostics:
             report["status"] = "compile_failure"
             report["compiler_diagnostics"] = diagnostics
-            commands = compiler_commands(log_path)
-            if commands:
-                report["compiler_commands"] = commands
             analysis = compiler_analysis(log_path)
             if analysis:
                 report["compiler_analysis"] = analysis

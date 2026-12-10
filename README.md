@@ -88,11 +88,18 @@ For deterministic replay, also opt in to the `precision_capture` fixture and cal
 `assert_close` call can remain unchanged. Without a frozen case, the report is
 `case_required` and retains the comparison evidence. Compiler exceptions such as
 `MLIRCompilationError` are classified as `compile_failure` with key diagnostics
-copied into `result.json`. `--dump-ir` applies to the initial pytest compilation
-and adapter replays, each with an isolated Triton cache.
+copied into `result.json`. `--dump-ir` applies to the initial pytest compilation and adapter replays, each
+with an isolated Triton cache. When it finds a saved `bishengir-compile` command,
+the driver replays it with `--mlir-print-ir-after-all` and stores the per-pass IR
+tree under `bishengir-pass-ir/`. A compact transition summary compares adjacent
+module-level snapshots and records changed lines with short previews. This
+compile-only replay does not rerun pytest.
 
 When the backend prints `[DEBUG] cmd list` or `[DEBUG] cmd_list` lines, the
-driver also copies those invocations into `compiler_commands` in `result.json`.
+driver copies those invocations into `compiler_commands` in `result.json` and
+records the pass-dump status, command log, and IR artifact paths in
+`bishengir_pass_ir`.
+
 For a PlanMemory `memref.alloc` read-before-write failure, `compiler_analysis`
 records the reported pass and diagnostic. That pass is the observed failure
 point; inspect the saved MLIR to trace the allocation's writers and first
