@@ -65,3 +65,59 @@ toolchain and device details under `metadata`; they are saved in its raw result.
 ```bash
 python -m unittest discover -s . -p 'test_*.py'
 ```
+
+The pytest integration tests run when pytest is installed.
+
+## Start from an existing pytest failure
+
+Activate the test checkout's usual Python and Ascend environment. Run the new
+driver with one full node ID. The interpreter must have pytest installed.
+
+```bash
+python diagnose.py \
+  --repo /path/to/test-checkout \
+  --node-id 'tests/test_op.py::test_op[params]' \
+  --device npu:0 --repeat 3 --dump-ir --output /tmp/precision-pytest-001
+```
+
+The driver runs a serial pytest subprocess and saves its log, outcome, test
+source hash, and available runtime package versions. Opt in to numerical capture
+through the `precision_capture` fixture. A shared helper in the test checkout
+can call these methods for a family of cases.
+
+```python
+from pytest_capture import pack_tensor
+
+def test_op(precision_capture):
+    x = make_input()
+    precision_capture.set_case(
+        {"x": pack_tensor(x)},
+        checks=[{"name": "output", "atol": 1e-5, "rtol": 1e-5}],
+        adapter="replay/op_adapter.py",
+    )
+    expected = golden(x)
+    actual = run_op(x, device=precision_capture.device)
+    precision_capture.assert_output(actual, expected)
+```
+
+Keep the original test's tolerance and reference contract when adapting a
+comparison. `pack_tensor` captures flattened values and original shape, dtype,
+strides, and storage offset. The adapter reconstructs the input layout and
+consumes the case's `input` object. For a small host-side input or output, a
+tensor object in the JSON format described above works without PyTorch.
+
+An adapter registered by a fixture must live under the test checkout. An
+explicit `--adapter /path/to/adapter.py` overrides that registration. Both the
+selected pytest and the adapter execute trusted local Python code. The replay
+adapter uses the same protocol as `triage.py` and provides every declared
+reference checkpoint. Add checkpoints before a suspected operation to narrow
+the failing interval.
+
+`result.json` includes both subprocess argument lists and the paths to their
+reports. A captured assertion without a replay adapter yields
+`adapter_required` and preserves the inputs and mismatch. An ordinary pytest
+failure yields `pytest_failure`. For a localized replay, the driver verifies
+its reference and raw result against the values captured in pytest before
+publishing the checkpoint at the top level. Different reference or device
+values are explicitly reported. Exit codes are 0 for pass or skip, 1 for an
+observed numerical failure, and 2 for a test or driver error.
