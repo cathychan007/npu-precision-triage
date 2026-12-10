@@ -158,3 +158,23 @@ values captured in pytest before publishing the checkpoint at the top level.
 Different reference or device values are explicitly reported. Exit codes are 0
 for pass or skip, 1 for an observed numerical failure, and 2 for a test or driver
 error.
+
+## Automatic run on an Ascend host
+
+Copy config/runtime.example.sh to config/runtime.local.sh and fill in the
+conda setup script, conda environment name, and CANN set_env script for that
+host. The local runtime file is ignored by Git. Do not put hostnames, account
+names, passwords, or machine-specific paths in tracked files.
+
+scripts/run_triage_batch.sh initializes Conda and CANN, enables the requested
+compiler debug variables, collects pytest nodes from one Python test file, and
+runs each node serially through diagnose.py. Each node gets its own output
+directory; summary.json records the final status and report paths.
+
+Example invocation:
+
+scripts/run_triage_batch.sh --repo /path/to/test-checkout --test-file path/inside/repo/test_op.py --output /path/to/new-run --device npu:0 --repeat 3 --dump-ir
+
+Precision replay still needs a frozen case and a replay adapter. Tests can
+register these through precision_capture.set_case; compile failures need no
+adapter to collect the compiler command and per-pass IR.
