@@ -3,7 +3,9 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -34,12 +36,46 @@ def replay_adapter(repo, explicit, recorded):
     return path
 
 
-def run_logged(command, cwd, log_path, timeout):
+def run_logged(command, cwd, log_path, timeout, env=None):
     try:
         with log_path.open("wb") as log:
-            return subprocess.run(command, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, timeout=timeout).returncode
+            return subprocess.run(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                  timeout=timeout).returncode
     except subprocess.TimeoutExpired as exc:
         raise TriageError(f"Timed out, see {log_path}") from exc
+
+
+def collect_ir_artifacts(output):
+    extensions = {".ttir", ".ttgir", ".ttadapter", ".mlir", ".llir", ".ll", ".npubin", ".s"}
+    roots = (output / "pytest-ir", output / "pytest-triton-cache")
+    return sorted(
+        str(path.relative_to(output))
+        for root in roots if root.exists()
+        for path in root.rglob("*") if path.is_file() and path.suffix in extensions
+    )
+
+
+def compiler_diagnostics(log_path):
+    if not log_path.is_file():
+        return []
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    markers = (
+        re.compile(r"\bMLIRCompilationError\b", re.IGNORECASE),
+        re.compile(r"\b(?:Triton)?Compile(?:r)?Error\b", re.IGNORECASE),
+        re.compile(r"Failed to run [^\n]*pipeline", re.IGNORECASE),
+        re.compile(r"read before first write", re.IGNORECASE),
+    )
+    if not any(pattern.search(text) for pattern in markers):
+        return []
+    line_markers = ("MLIRCompilationError", "CompileError", "CompilationError", "pipeline",
+                    "read before first write", "encounters error:")
+    found = []
+    for line in text.splitlines():
+        if any(marker.lower() in line.lower() for marker in line_markers):
+            line = line.strip()
+            if line and line not in found:
+                found.append(line[-1200:])
+    return found[:24] or ["Compiler failure marker found; inspect pytest.log for details."]
 
 
 def verify_replay(capture, replay, status):
@@ -74,8 +110,25 @@ def diagnose(args, repo, nodeid, out, report):
     ]
     report["pytest_argv"] = command
     report["pytest_log"] = "pytest.log"
-    exit_code = run_logged(command, repo, out / "pytest.log", args.timeout)
+    pytest_env = None
+    if args.dump_ir:
+        pytest_cache = out / "pytest-triton-cache"
+        pytest_dump = out / "pytest-ir"
+        pytest_cache.mkdir()
+        pytest_dump.mkdir()
+        pytest_env = os.environ.copy()
+        pytest_env.update({
+            "TRITON_DEBUG": "1",
+            "TRITON_KERNEL_DUMP": "1",
+            "TRITON_DUMP_DIR": str(pytest_dump),
+            "TRITON_CACHE_DIR": str(pytest_cache),
+        })
+        report["pytest_ir_requested"] = True
+        report["pytest_ir_artifacts"] = []
+    exit_code = run_logged(command, repo, out / "pytest.log", args.timeout, env=pytest_env)
     report["pytest_exit_code"] = exit_code
+    if args.dump_ir:
+        report["pytest_ir_artifacts"] = collect_ir_artifacts(out)
     path = capture / "pytest.json"
     if not path.is_file():
         raise TriageError("pytest produced no test report; see pytest.log")
@@ -86,7 +139,12 @@ def diagnose(args, repo, nodeid, out, report):
         report["status"] = "pass" if status == "passed" else "skipped"
         return 0
     if status != "precision_failure" or exit_code != 1:
-        report["status"] = "pytest_failure"
+        diagnostics = compiler_diagnostics(out / "pytest.log")
+        if diagnostics:
+            report["status"] = "compile_failure"
+            report["compiler_diagnostics"] = diagnostics
+        else:
+            report["status"] = "pytest_failure"
         return 2
 
     report["observation"] = "capture/observation.json"

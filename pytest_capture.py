@@ -121,6 +121,84 @@ def precision_capture(request):
     return capture
 
 
+def _safe_assert_option(value):
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    return repr(value)[:200]
+
+
+def _capture_torch_assert_close(item, actual, expected, kwargs, error):
+    try:
+        actual_data = pack_tensor(actual)
+        expected_data = pack_tensor(expected)
+    except Exception as exc:
+        item._npu_precision_capture_error = str(exc)
+        return
+
+    capture = getattr(item, "_npu_precision_capture", None)
+    if capture is not None and capture.case is not None:
+        check = capture.final
+    else:
+        def tolerance(name):
+            value = kwargs.get(name)
+            return float(value) if type(value) in (int, float) and math.isfinite(value) and value >= 0 else 0.0
+
+        check = Check("output", atol=tolerance("atol"), rtol=tolerance("rtol"),
+                      equal_nan=kwargs.get("equal_nan") is True)
+    difference = compare(Tensor.load(expected_data), Tensor.load(actual_data), check)
+    if difference.get("match"):
+        difference["match"] = False
+        difference["reason"] = "torch.testing.assert_close raised"
+    observation = {
+        "actual": actual_data,
+        "expected": expected_data,
+        "comparison": difference,
+        "source": "torch.testing.assert_close",
+        "torch_assert": {
+            name: _safe_assert_option(kwargs.get(name))
+            for name in ("atol", "rtol", "equal_nan", "check_dtype", "check_device", "check_stride")
+            if name in kwargs
+        },
+        "assertion_message": str(error)[:2000],
+    }
+    item._npu_precision_observation = True
+    item._npu_precision_assert_observation = observation
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    directory = item.config.getoption("--precision-output")
+    if directory is None:
+        return
+    try:
+        import torch
+        namespace = torch.testing
+        original = namespace.assert_close
+    except (ImportError, AttributeError):
+        return
+
+    patch = pytest.MonkeyPatch()
+
+    def capture_assert_close(actual, expected, *args, **kwargs):
+        try:
+            return original(actual, expected, *args, **kwargs)
+        except AssertionError as exc:
+            _capture_torch_assert_close(item, actual, expected, kwargs, exc)
+            raise
+
+    patch.setattr(namespace, "assert_close", capture_assert_close)
+    item._npu_precision_assert_patch = patch
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_teardown(item):
+    patch = getattr(item, "_npu_precision_assert_patch", None)
+    if patch is not None:
+        patch.undo()
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     report = (yield).get_result()
@@ -130,7 +208,13 @@ def pytest_runtest_makereport(item, call):
     directory.mkdir(parents=True, exist_ok=True)
     capture = getattr(item, "_npu_precision_capture", None)
     status = report.outcome
-    if report.failed and call.excinfo is not None and call.excinfo.errisinstance(PrecisionMismatch):
+    observation = getattr(item, "_npu_precision_assert_observation", None)
+    if report.failed and observation is not None:
+        write_json(directory / "observation.json", observation)
+    if report.failed and (
+        (call.excinfo is not None and call.excinfo.errisinstance(PrecisionMismatch))
+        or getattr(item, "_npu_precision_observation", False)
+    ):
         status = "precision_failure"
     data = {
         "nodeid": item.nodeid,
@@ -138,6 +222,7 @@ def pytest_runtest_makereport(item, call):
         "status": status,
         "detail": report.longreprtext[-6000:],
         "adapter": capture.adapter if capture else None,
+        "capture_error": getattr(item, "_npu_precision_capture_error", None),
         "test_source_sha256": sha256(item.path.read_bytes()).hexdigest(),
         "runtime": runtime_metadata(),
     }

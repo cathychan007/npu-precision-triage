@@ -81,9 +81,18 @@ python diagnose.py \
 ```
 
 The driver runs a serial pytest subprocess and saves its log, outcome, test
-source hash, and available runtime package versions. Opt in to numerical capture
-through the `precision_capture` fixture. A shared helper in the test checkout
-can call these methods for a family of cases.
+source hash, and available runtime package versions. It recognizes failed
+`torch.testing.assert_close` calls and records the compared tensors automatically.
+For deterministic replay, also opt in to the `precision_capture` fixture and call
+`set_case` before the operator to freeze its real inputs; the original
+`assert_close` call can remain unchanged. Without a frozen case, the report is
+`case_required` and retains the comparison evidence. Compiler exceptions such as
+`MLIRCompilationError` are classified as `compile_failure` with key diagnostics
+copied into `result.json`. `--dump-ir` applies to the initial pytest compilation
+and adapter replays, each with an isolated Triton cache.
+
+A shared helper in the test checkout can call these methods for a family of
+cases.
 
 ```python
 from pytest_capture import pack_tensor
@@ -114,10 +123,12 @@ reference checkpoint. Add checkpoints before a suspected operation to narrow
 the failing interval.
 
 `result.json` includes both subprocess argument lists and the paths to their
-reports. A captured assertion without a replay adapter yields
-`adapter_required` and preserves the inputs and mismatch. An ordinary pytest
-failure yields `pytest_failure`. For a localized replay, the driver verifies
-its reference and raw result against the values captured in pytest before
-publishing the checkpoint at the top level. Different reference or device
-values are explicitly reported. Exit codes are 0 for pass or skip, 1 for an
-observed numerical failure, and 2 for a test or driver error.
+reports. A captured assertion without a replay adapter yields `adapter_required` and
+preserves the inputs and mismatch. A captured native `torch.testing.assert_close`
+failure without `set_case` yields `case_required`. Compiler errors are reported as
+`compile_failure`; unrelated pytest failures remain `pytest_failure`. For a
+localized replay, the driver verifies its reference and raw result against the
+values captured in pytest before publishing the checkpoint at the top level.
+Different reference or device values are explicitly reported. Exit codes are 0
+for pass or skip, 1 for an observed numerical failure, and 2 for a test or driver
+error.
