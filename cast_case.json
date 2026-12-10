@@ -1,0 +1,12 @@
+{
+  "name": "float32-to-uint64-negative-saturation",
+  "input": {
+    "values": [-382.5, -808.0, -738.0, -781.5, -256.0, -2.0, -1.0, -0.75,
+               0.0, 0.5, 1.0, 1.875, 255.5, 256.0, 4096.0, 310000.5],
+    "clamp": false
+  },
+  "checks": [
+    {"name": "before_cast", "atol": 0, "rtol": 0},
+    {"name": "output"}
+  ]
+}
